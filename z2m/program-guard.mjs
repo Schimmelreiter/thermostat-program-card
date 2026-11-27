@@ -7,6 +7,7 @@
 //  - when the valve is in mode "auto" and reports a setpoint that contradicts the program although no setpoint or
 //    mode was set through Zigbee2MQTT since the last program step,
 //  - and once a week anyway.
+// Valves that do not run their program themselves (Saswell) get the temperature of every program step from it.
 // It never sets a temperature against a manual change; only when the program itself is changed and wants another
 // temperature right now (mode auto), that temperature is sent at once.
 // The kept program is the last one written through Zigbee2MQTT (e.g. by the Thermostat Program Card); for valves
@@ -103,12 +104,14 @@ export default class ProgramGuard {
         this.eventBus.onStateChange(this, (d) => this.onState(d));
         this.eventBus.onDeviceAnnounce(this, (d) => this.later(d.device, "announced", 60000));
         this.weekly = setInterval(() => this.weeklyCheck(), 3600 * 1000);
+        this.stepper = setInterval(() => this.steps(), 30 * 1000);
         this.boot = setTimeout(() => this.initialHeating(), 15000);
         this.logger.info(`${NAME} ready, ${Object.keys(this.data).length} valve(s) with a kept program`);
     }
     async stop() {
         this.eventBus.removeListeners(this);
         clearInterval(this.weekly);
+        clearInterval(this.stepper);
         clearTimeout(this.boot);
         for (const t of this.timers.values()) clearTimeout(t);
     }
@@ -197,6 +200,31 @@ export default class ProgramGuard {
         } catch (e) { this.logger.warning(`${NAME} heating state: ${e.message}`); }
     }
 
+    // Valves that keep a program but do not run it themselves (Saswell with the external converter): Zigbee2MQTT
+    // sends the temperature of each program step (mode auto only). A temperature set by hand stays until the next step.
+    driven(dev) {
+        return dev?.definition?.externalConverterName === "saswell-schedule.mjs";
+    }
+    steps() {
+        const now = this.now();
+        try {
+            for (const dev of this.zigbee.devicesIterator((d) => d.type !== "Coordinator")) {
+                if (!this.driven(dev)) continue;
+                const e = this.data[dev.ieeeAddr];
+                if (!e || !Object.keys(e.days).length) continue;
+                const want = expected(e.days, now);
+                if (!want || (e.stepAt || 0) >= want.since) continue;
+                const st = (this.state && this.state.get(dev)) || {};
+                e.stepAt = want.since;
+                this.save();
+                if (st.system_mode !== "auto") continue;
+                // first run after an update: only correct a valve nobody set by hand since the step
+                if (Number(st.current_heating_setpoint) === want.temp || (e.manualAt || 0) >= want.since) continue;
+                this.sendSetpoint(dev, want.temp);
+            }
+        } catch (err) { this.logger.warning(`${NAME} steps: ${err.message}`); }
+    }
+
     weeklyCheck() {
         const t = Date.now();
         for (const [id, e] of Object.entries(this.data)) {
@@ -219,6 +247,7 @@ export default class ProgramGuard {
     }
 
     sendSetpoint(device, temp) {
+        // steps of a driven valve: no 5 s wait needed, but keep one path
         const id = `${device.ieeeAddr}|sp`;
         clearTimeout(this.timers.get(id));
         this.timers.set(id, setTimeout(() => {

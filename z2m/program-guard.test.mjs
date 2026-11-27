@@ -88,6 +88,25 @@ g.state = {get: () => ({system_mode: "heat", current_heating_setpoint: 18})};
 handlers.mqtt({topic: "z2m/Heizung Test/set/schedule_friday", message: "00:00/17.0 06:00/22.0 21:00/17.0"});
 await new Promise((r) => realST(r, 20));
 assert.equal(emitted.length, 0);
+// driven valves: the step temperature is sent once per step (auto only, not after a manual change)
+const sas = {ieeeAddr: "0x9", name: "Sas", type: "EndDevice", definition: {externalConverterName: "saswell-schedule.mjs"}, isDevice: () => true, exposes: () => [{name: "schedule_monday"}]};
+g.zigbee = {resolveEntity: (n) => (n === "Sas" || n === "0x9" ? sas : zigbee.resolveEntity(n)), devicesIterator: function* (p) { for (const d of [sas, dev]) if (p(d)) yield d; }};
+g.data["0x9"] = {days: {schedule_friday: "00:00/17.0 12:00/22.0 20:00/17.0"}, manualAt: 0, sentAt: Date.now()};
+let sasState = {system_mode: "auto", current_heating_setpoint: 20};
+g.state = {get: (d) => (d === sas ? sasState : {})};
+emitted.length = 0;
+g.now = () => new Date(2026, 10, 27, 8, 13);
+g.steps(); await new Promise((r) => realST(r, 20));
+assert.deepEqual(emitted.map((x) => [x.topic, JSON.parse(x.message)]), [["z2m/Sas/set", {current_heating_setpoint: 17}]]);
+emitted.length = 0; g.steps(); await new Promise((r) => realST(r, 20));
+assert.equal(emitted.length, 0); // same step: once
+g.now = () => new Date(2026, 10, 27, 12, 0, 20); sasState = {system_mode: "auto", current_heating_setpoint: 17};
+g.steps(); await new Promise((r) => realST(r, 20));
+assert.deepEqual(emitted.map((x) => JSON.parse(x.message)), [{current_heating_setpoint: 22}]);
+emitted.length = 0; g.data["0x9"].manualAt = new Date(2026, 10, 27, 12, 5).getTime();
+g.now = () => new Date(2026, 10, 27, 20, 0, 10); sasState = {system_mode: "heat", current_heating_setpoint: 25};
+g.steps(); await new Promise((r) => realST(r, 20));
+assert.equal(emitted.length, 0); // mode heat: nothing
 globalThis.setTimeout = realST;
 await g.stop();
 console.log("all guard tests passed");
