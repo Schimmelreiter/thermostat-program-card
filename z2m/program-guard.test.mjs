@@ -71,5 +71,23 @@ g.zigbee = {devicesIterator: function* (p) { for (const d of [dev, sw, sw2, {typ
 g.state = {get: (d) => ({Saswell: {local_temperature: 18.8, current_heating_setpoint: 18, system_mode: "auto"}, Saswell2: {local_temperature: 15, current_heating_setpoint: 18, running_state: "heat"}})[d.name]};
 g.initialHeating();
 assert.deepEqual(pubs, [["Saswell", {running_state: "idle", heating: "OFF"}]]);
+// program changed for today → setpoint for now sent (auto only), own message not counted as manual
+g.zigbee = zigbee; emitted.length = 0;
+g.now = () => new Date(2026, 10, 27, 6, 40); // Friday
+g.state = {get: () => ({system_mode: "auto", current_heating_setpoint: 18})};
+const realST = globalThis.setTimeout;
+globalThis.setTimeout = (f, ms) => realST(f, 1);
+handlers.mqtt({topic: "z2m/Heizung Test/set/schedule_friday", message: "00:00/17.0 05:00/20.0 21:00/17.0"});
+await new Promise((r) => realST(r, 20));
+assert.deepEqual(emitted.map((x) => JSON.parse(x.message)), [{current_heating_setpoint: 20}]);
+assert.equal(g.data["0x1"].manualAt, 0);
+// same temperature for now → nothing; mode heat → nothing
+emitted.length = 0;
+handlers.mqtt({topic: "z2m/Heizung Test/set/schedule_friday", message: "00:00/17.0 06:00/20.0 21:00/17.0"});
+g.state = {get: () => ({system_mode: "heat", current_heating_setpoint: 18})};
+handlers.mqtt({topic: "z2m/Heizung Test/set/schedule_friday", message: "00:00/17.0 06:00/22.0 21:00/17.0"});
+await new Promise((r) => realST(r, 20));
+assert.equal(emitted.length, 0);
+globalThis.setTimeout = realST;
 await g.stop();
 console.log("all guard tests passed");

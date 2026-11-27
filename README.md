@@ -70,6 +70,8 @@ Keeps the last program written through Zigbee2MQTT for every thermostat with `sc
 - when it is in mode *Auto* and reports a setpoint that contradicts the program, although no setpoint or mode was set through Zigbee2MQTT since the last step (not within 3 minutes of a step, at most every 6 hours),
 - and once a week.
 
+It never sets a temperature against a manual change. Only when a program is changed and now wants another temperature (mode *Auto*), that temperature is sent to the thermostat at once.
+
 It also shows the estimated heating state of the Saswell valves right after a restart of Zigbee2MQTT.
 
 ## Tests

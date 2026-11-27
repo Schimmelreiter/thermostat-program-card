@@ -7,6 +7,8 @@
 //  - when the valve is in mode "auto" and reports a setpoint that contradicts the program although no setpoint or
 //    mode was set through Zigbee2MQTT since the last program step,
 //  - and once a week anyway.
+// It never sets a temperature against a manual change; only when the program itself is changed and wants another
+// temperature right now (mode auto), that temperature is sent at once.
 // The kept program is the last one written through Zigbee2MQTT (e.g. by the Thermostat Program Card); for valves
 // that report their program, the reported one is taken over until something is written.
 //
@@ -139,8 +141,18 @@ export default class ProgramGuard {
         if (!msg || typeof msg !== "object") return;
         const e = this.entry(ent);
         let changed = false;
+        const before = expected(e.days, this.now());
+        let program = false;
         for (const k of KEYS) {
-            if (typeof msg[k] === "string" && parseProgram(msg[k]).length) { e.days[k] = msg[k]; changed = true; }
+            if (typeof msg[k] === "string" && parseProgram(msg[k]).length) { e.days[k] = msg[k]; changed = true; program = true; }
+        }
+        // the program was changed and wants another temperature right now: send it at once (mode auto only)
+        if (program) {
+            const after = expected(e.days, this.now());
+            const st = (this.state && this.state.get(ent)) || {};
+            if (after && (!before || before.temp !== after.temp) && st.system_mode === "auto" && Number(st.current_heating_setpoint) !== after.temp) {
+                this.sendSetpoint(ent, after.temp);
+            }
         }
         if (["current_heating_setpoint", "system_mode", "preset", "away_mode"].some((k) => k in msg)) { e.manualAt = Date.now(); changed = true; }
         if (changed) this.save();
@@ -204,6 +216,18 @@ export default class ProgramGuard {
             this.timers.delete(id);
             this.send(device, why).catch((err) => this.logger.warning(`${NAME} ${device.name}: ${err.message}`));
         }, delay));
+    }
+
+    sendSetpoint(device, temp) {
+        const id = `${device.ieeeAddr}|sp`;
+        clearTimeout(this.timers.get(id));
+        this.timers.set(id, setTimeout(() => {
+            this.timers.delete(id);
+            const topic = `${this.base}/${device.name}/set`, message = JSON.stringify({current_heating_setpoint: temp});
+            this.own.add(`${topic}|${message}`);
+            this.logger.info(`${NAME} ${device.name}: program changed, setpoint now ${temp} °C`);
+            this.eventBus.emitMQTTMessage({topic, message});
+        }, 5000));
     }
 
     async send(device, why) {
