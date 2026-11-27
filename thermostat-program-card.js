@@ -2,7 +2,7 @@
 // per day up to 4 times with a temperature. Works with every thermostat that Zigbee2MQTT exposes with
 // schedule_monday … schedule_sunday text entities ("06:00/20.0 08:00/16.0 …"), e.g. Tuya/AVATTO ME167 or
 // Saswell SEA801 with the external converter of this repository.
-const TPC_VERSION = '0.1.0';
+const TPC_VERSION = '0.2.0';
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const MAX_ROWS = 4;
 const I18N = {
@@ -12,6 +12,7 @@ const I18N = {
     toDays: 'Tage', toDevices: 'Thermostate', heating: 'heizt', idle: 'untätig', noProgram: 'Kein Programm gelesen – Zeiten eintragen und speichern.',
     notAuto: 'Das Programm wirkt nur im Modus „Auto“.', setAuto: 'Auf Auto stellen', saved: 'Gespeichert', order: 'Zeiten müssen aufsteigend und verschieden sein',
     none: 'Keine Thermostate mit Wochenprogramm gefunden.', now: 'jetzt', remove: 'Zeile entfernen', unsaved: 'nicht gespeichert',
+    program: 'Programm', mode: 'Modus', modes: { off: 'Aus', heat: 'Heizen', auto: 'Auto', cool: 'Kühlen', heat_cool: 'Heizen/Kühlen', dry: 'Trocknen', fan_only: 'Lüfter' }, history: 'Verlauf', settings: 'Einstellungen',
   },
   en: {
     days: ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'], daysLong: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
@@ -19,6 +20,7 @@ const I18N = {
     toDays: 'Days', toDevices: 'Thermostats', heating: 'heating', idle: 'idle', noProgram: 'No program read – enter times and save.',
     notAuto: 'The program only runs in mode “Auto”.', setAuto: 'Switch to auto', saved: 'Saved', order: 'Times must be ascending and different',
     none: 'No thermostats with a weekly program found.', now: 'now', remove: 'Remove row', unsaved: 'not saved',
+    program: 'Program', mode: 'Mode', modes: { off: 'Off', heat: 'Heat', auto: 'Auto', cool: 'Cool', heat_cool: 'Heat/Cool', dry: 'Dry', fan_only: 'Fan' }, history: 'History', settings: 'Settings',
   },
 };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -84,9 +86,9 @@ class ThermostatProgramCard extends HTMLElement {
   _t(k) { const l = ((this._hass && (this._hass.locale?.language || this._hass.language)) || 'en').slice(0, 2); return (I18N[l] || I18N.en)[k]; }
 
   // thermostats: configured, else every climate entity that has text.<object>_schedule_monday
-  _devices() {
+  _devices(all = false) {
     const st = this._hass.states;
-    const list = this._config.entities && this._config.entities.length ? this._config.entities
+    const list = !all && this._config.entities && this._config.entities.length ? this._config.entities
       : Object.keys(st).filter((e) => e.startsWith('climate.') && st[`text.${e.slice(8)}_schedule_monday`]).sort();
     return list.map((x) => {
       const c = typeof x === 'string' ? { entity: x } : x;
@@ -96,6 +98,8 @@ class ThermostatProgramCard extends HTMLElement {
       return { entity: c.entity, prefix, name: c.name || s.attributes.friendly_name || obj, state: s };
     }).filter((d) => st[`${d.prefix}monday`]);
   }
+  // copy targets: every thermostat with a program (also in the single thermostat view)
+  _targets() { return this._devices(true); }
   _key(d, day) { return `${d.entity}|${day}`; }
   _program(d, day) {
     const s = this._hass.states[`${d.prefix}${DAYS[day]}`];
@@ -139,11 +143,12 @@ class ThermostatProgramCard extends HTMLElement {
       const ok = validRows(rows);
       const mode = d.state.state;
       const copy = this._copy ? `<div class="copy"><div class="cl">${esc(t('toDays'))}</div><div class="cg">${DAYS.map((_, i) => `<label><input type="checkbox" data-cd="${i}"${this._copy.days.includes(i) ? ' checked' : ''}>${t('days')[i]}</label>`).join('')}</div>
-          <div class="cl">${esc(t('toDevices'))}</div><div class="cg">${devs.map((x, i) => `<label><input type="checkbox" data-cv="${i}"${this._copy.devs.includes(i) ? ' checked' : ''}>${esc(x.name.replace(/^Heizung\s+/i, ''))}</label>`).join('')}</div>
+          <div class="cl">${esc(t('toDevices'))}</div><div class="cg">${this._targets().map((x, i) => `<label><input type="checkbox" data-cv="${i}"${this._copy.devs.includes(i) ? ' checked' : ''}>${esc(x.name.replace(/^Heizung\s+/i, ''))}</label>`).join('')}</div>
           <div class="btns"><button class="b" data-a="copygo">${esc(t('copyGo'))}</button><button class="b ghost" data-a="copyx">${esc(t('cancel'))}</button></div></div>` : '';
-      body = `<div class="chips">${chips}</div>
-        <div class="state"><b>${esc(d.name)}</b> · ${a.current_temperature ?? '–'} °C → ${a.temperature ?? '–'} °C${a.hvac_action ? ` · <span class="${a.hvac_action === 'heating' ? 'heat' : ''}">${esc(t(a.hvac_action === 'heating' ? 'heating' : 'idle'))}</span>` : ''}</div>
-        ${mode !== 'auto' && mode !== 'unavailable' ? `<div class="hint">${esc(t('notAuto'))} <button class="b small" data-a="auto">${esc(t('setAuto'))}</button></div>` : ''}
+      const compact = !!this._config.compact;
+      body = `${compact ? '' : `<div class="chips">${chips}</div>`}
+        ${compact ? '' : `<div class="state"><b>${esc(d.name)}</b> · ${a.current_temperature ?? '–'} °C → ${a.temperature ?? '–'} °C${a.hvac_action ? ` · <span class="${a.hvac_action === 'heating' ? 'heat' : ''}">${esc(t(a.hvac_action === 'heating' ? 'heating' : 'idle'))}</span>` : ''}</div>`}
+        ${!compact && mode !== 'auto' && mode !== 'unavailable' ? `<div class="hint">${esc(t('notAuto'))} <button class="b small" data-a="auto">${esc(t('setAuto'))}</button></div>` : ''}
         <div class="days">${days}</div>
         <div class="dname">${esc(t('daysLong')[this._day])}${dirty ? ` · <i>${esc(t('unsaved'))}</i>` : ''}</div>
         <div class="list">${rows.length ? list : `<div class="empty">${esc(t('noProgram'))}</div>`}</div>
@@ -156,7 +161,8 @@ class ThermostatProgramCard extends HTMLElement {
           <button class="b ghost" data-a="copy" ${ok ? '' : 'disabled'}>${esc(t('copy'))}</button>
         </div>${copy}${this._msg ? `<div class="msg">${esc(this._msg)}</div>` : ''}`;
     }
-    this.shadowRoot.innerHTML = `<style>${CSS}</style><ha-card>${this._config.title ? `<div class="head">${esc(this._config.title)}</div>` : ''}<div class="body">${body}</div></ha-card>`;
+    const card = this._config.compact ? `<div class="body flat">${body}</div>` : `<ha-card>${this._config.title ? `<div class="head">${esc(this._config.title)}</div>` : ''}<div class="body">${body}</div></ha-card>`;
+    this.shadowRoot.innerHTML = `<style>${CSS}</style>${card}`;
     this._wire(devs, d);
   }
 
@@ -201,14 +207,15 @@ class ThermostatProgramCard extends HTMLElement {
           await this._write(d, this._day, rows);
           this._draft = { ...this._draft }; delete this._draft[this._key(d, this._day)];
           this._msg = this._t('saved'); this._render(true);
-        } else if (a === 'copy') { this._copy = { days: [], devs: [this._sel] }; this._render(true); }
+        } else if (a === 'copy') { this._copy = { days: [], devs: [Math.max(0, this._targets().findIndex((x) => x.entity === d.entity))] }; this._render(true); }
         else if (a === 'copyx') { this._copy = null; this._render(true); }
         else if (a === 'copygo') {
           const days = this._copy.days.length ? this._copy.days : [this._day];
           let n = 0;
+          const targets = this._targets();
           for (const vi of this._copy.devs) for (const day of days) {
-            if (vi === this._sel && day === this._day && !this._draft[this._key(d, day)]) continue;
-            await this._write(devs[vi], day, rows);
+            if (targets[vi].entity === d.entity && day === this._day && !this._draft[this._key(d, day)]) continue;
+            await this._write(targets[vi], day, rows);
             n++;
           }
           this._copy = null; this._msg = `${this._t('saved')} (${n})`; this._render(true);
@@ -218,10 +225,102 @@ class ThermostatProgramCard extends HTMLElement {
   }
 }
 
+// Content for the more-info dialog of one thermostat (e.g. in a browser_mod popup-card that replaces it):
+// the thermostat control of Home Assistant, mode buttons, and a ✎ button that opens the program below.
+class ThermostatDialogCard extends HTMLElement {
+  setConfig(config) {
+    if (!config || !config.entity) throw new Error('entity is required');
+    this._config = config;
+    this._open = !!config.program_open;
+    this._built = false;
+  }
+  set hass(h) {
+    this._hass = h;
+    if (!this._built) this._build();
+    if (this._thermo) this._thermo.hass = h;
+    if (this._prog) this._prog.hass = h;
+    this._update();
+  }
+  getCardSize() { return 8; }
+  _t(k) { const l = ((this._hass && (this._hass.locale?.language || this._hass.language)) || 'en').slice(0, 2); return (I18N[l] || I18N.en)[k]; }
+  async _build() {
+    this._built = true;
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+    const r = this.shadowRoot;
+    r.innerHTML = `<style>${DLG_CSS}</style><div class="top"><button class="ib" data-nav="history" title=""><ha-icon icon="mdi:chart-box-outline"></ha-icon></button><button class="ib" data-nav="settings" title=""><ha-icon icon="mdi:cog-outline"></ha-icon></button></div>
+      <div class="thermo"></div><div class="modes"></div><div class="prog" hidden></div>`;
+    r.querySelector('[data-nav="history"]').title = this._t('history');
+    r.querySelector('[data-nav="settings"]').title = this._t('settings');
+    r.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => this._nav(b.dataset.nav)));
+    try {
+      const helpers = await window.loadCardHelpers();
+      this._thermo = await helpers.createCardElement({ type: 'thermostat', entity: this._config.entity, name: ' ' });
+    } catch (e) {
+      this._thermo = document.createElement('div');
+      this._thermo.textContent = String(e.message || e);
+    }
+    this._thermo.hass = this._hass;
+    r.querySelector('.thermo').appendChild(this._thermo);
+    this._update();
+  }
+  _nav(where) {
+    const e = this._config.entity;
+    const dev = this._hass.entities && this._hass.entities[e] && this._hass.entities[e].device_id;
+    const path = where === 'history' ? `/history?entity_id=${encodeURIComponent(e)}` : dev ? `/config/devices/device/${dev}` : `/config/entities`;
+    // close a surrounding browser_mod popup, then navigate like Home Assistant does
+    try { window.browser_mod?.service?.('close_popup', {}); } catch (e) { /* no browser_mod */ }
+    history.pushState(null, '', path);
+    window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
+  }
+  _update() {
+    if (!this._hass || !this.shadowRoot) return;
+    const r = this.shadowRoot, st = this._hass.states[this._config.entity];
+    const box = r.querySelector('.modes');
+    if (!box || !st) return;
+    const modes = (st.attributes.hvac_modes || []).filter((m) => ['off', 'heat', 'auto'].includes(m) || this._config.all_modes);
+    const icons = { off: 'mdi:power', heat: 'mdi:fire', auto: 'mdi:calendar-sync', cool: 'mdi:snowflake', heat_cool: 'mdi:sun-snowflake-variant', dry: 'mdi:water-percent', fan_only: 'mdi:fan' };
+    const sig = JSON.stringify([st.state, modes, this._open]);
+    if (sig !== this._sig) {
+      this._sig = sig;
+      const names = this._t('modes');
+      box.innerHTML = `<div class="seg" role="group" aria-label="${esc(this._t('mode'))}">${modes.map((m) => `<button class="mb${st.state === m ? ' on ' + m : ''}" data-mode="${m}" title="${esc(names[m] || m)}"><ha-icon icon="${icons[m] || 'mdi:thermostat'}"></ha-icon><span>${esc(names[m] || m)}</span></button>`).join('')}</div>
+        <button class="pen${this._open ? ' on' : ''}" data-pen title="${esc(this._t('program'))}" aria-expanded="${this._open}"><ha-icon icon="mdi:pencil"></ha-icon><span>${esc(this._t('program'))}</span></button>`;
+      box.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => this._hass.callService('climate', 'set_hvac_mode', { entity_id: this._config.entity, hvac_mode: b.dataset.mode })));
+      box.querySelector('[data-pen]').addEventListener('click', () => { this._open = !this._open; this._sig = ''; this._update(); });
+    }
+    const prog = r.querySelector('.prog');
+    prog.hidden = !this._open;
+    if (this._open && !this._prog) {
+      this._prog = document.createElement('thermostat-program-card');
+      this._prog.setConfig({ entities: [this._config.entity], compact: true });
+      this._prog.hass = this._hass;
+      prog.appendChild(this._prog);
+    }
+  }
+}
+
+const DLG_CSS = `
+:host { display: block; color: var(--primary-text-color); }
+.top { display: flex; justify-content: flex-end; gap: 4px; }
+.ib { width: 40px; height: 40px; border: 0; border-radius: 50%; background: transparent; color: var(--primary-text-color); cursor: pointer; }
+.ib:hover { background: var(--secondary-background-color); }
+.thermo { --ha-card-background: transparent; --ha-card-border-width: 0; --ha-card-box-shadow: none; }
+.modes { display: flex; gap: 8px; justify-content: center; align-items: stretch; flex-wrap: wrap; margin: 4px 0 8px; }
+.seg { display: flex; border-radius: 12px; overflow: hidden; background: var(--secondary-background-color); }
+.mb, .pen { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 64px; padding: 8px 10px; border: 0; background: transparent; color: var(--primary-text-color); font: inherit; font-size: .8em; cursor: pointer; }
+.mb.on { background: var(--state-climate-auto-color, var(--primary-color)); color: #fff; }
+.mb.on.heat { background: var(--state-climate-heat-color, #ff8100); }
+.mb.on.off { background: var(--state-climate-off-color, var(--disabled-text-color, #888)); }
+.pen { border-radius: 12px; background: var(--secondary-background-color); }
+.pen.on { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+.prog { border-top: 1px solid var(--divider-color); padding-top: 8px; }
+`;
+
 const CSS = `
 :host { display: block; color: var(--primary-text-color); }
 .head { padding: 16px 16px 0; font-size: 1.25em; font-weight: 500; }
 .body { padding: 12px 16px 16px; }
+.body.flat { padding: 4px 0 0; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--divider-color); background: transparent; color: var(--primary-text-color); border-radius: 16px; padding: 4px 12px; font: inherit; cursor: pointer; }
 .chip.on { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: transparent; }
@@ -264,9 +363,11 @@ const CSS = `
 `;
 
 if (!customElements.get('thermostat-program-card')) customElements.define('thermostat-program-card', ThermostatProgramCard);
+if (!customElements.get('thermostat-dialog-card')) customElements.define('thermostat-dialog-card', ThermostatDialogCard);
 window.customCards = window.customCards || [];
 if (!window.customCards.some((c) => c.type === 'thermostat-program-card')) {
   window.customCards.push({ type: 'thermostat-program-card', name: 'Thermostat Program Card', description: 'Weekly program of radiator thermostats: per day up to 4 times with a temperature.' });
+  window.customCards.push({ type: 'thermostat-dialog-card', name: 'Thermostat Dialog Card', description: 'Thermostat control with mode buttons and the weekly program behind a ✎ button, e.g. as more-info replacement.' });
 }
 console.info(`%c THERMOSTAT-PROGRAM-CARD %c ${TPC_VERSION} `, 'background:#ff8100;color:#fff', 'background:#444;color:#fff');
 if (typeof module !== 'undefined') module.exports = { parseProgram, formatProgram, validRows, activeRow };

@@ -33,6 +33,22 @@ Without `entities` the card finds every `climate` entity that has `text.<name>_s
 
 Thermostats that expect a fixed number of entries per day (ME167: 6) get the missing ones filled with the last entry.
 
+## Dialog card (more-info replacement)
+
+`custom:thermostat-dialog-card` shows one thermostat: the thermostat card of Home Assistant, mode buttons (off / heat / auto) and a ✎ button that opens the weekly program below. Buttons at the top open the history and the device page. With [browser_mod](https://github.com/thomasloven/hass-browser_mod) it can replace the more-info dialog of the thermostat:
+
+```yaml
+type: custom:popup-card
+target:
+  entity_id: climate.bathroom
+popup_card_all_views: true
+title: Bathroom
+dismissable: true
+card:
+  type: custom:thermostat-dialog-card
+  entity: climate.bathroom
+```
+
 ## Zigbee2MQTT add-ons (`z2m/`)
 
 Both files go into the Zigbee2MQTT data folder; restart Zigbee2MQTT afterwards.

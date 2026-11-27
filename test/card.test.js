@@ -67,3 +67,34 @@ assert.strictEqual(activeRow([{ min: 360 }, { min: 1320 }], 400), 0);
   assert.deepStrictEqual(calls.pop(), ['climate', 'set_hvac_mode', { entity_id: 'climate.heizung_kuche', hvac_mode: 'auto' }]);
   console.log('all card tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });
+// dialog card
+(async () => {
+  const calls = [];
+  const st = { 'climate.dg_bad': { state: 'auto', attributes: { friendly_name: 'DG Bad', hvac_modes: ['auto', 'heat', 'off'], current_temperature: 12, temperature: 15 } },
+    'climate.kueche': { state: 'heat', attributes: { friendly_name: 'Küche', hvac_modes: ['auto', 'heat', 'off'] } } };
+  for (const d of ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']) { st[`text.dg_bad_schedule_${d}`] = { state: '06:00/15.0 22:00/15.0' }; st[`text.kueche_schedule_${d}`] = { state: '06:00/16.0 08:00/16.0 18:00/16.0 20:00/16.0 00:00/16.0 00:00/16.0' }; }
+  window.loadCardHelpers = async () => ({ createCardElement: async (c) => { const e = document.createElement('div'); e.className = 'fake-thermo'; e.dataset.cfg = JSON.stringify(c); return e; } });
+  const hass = { states: st, language: 'de', entities: { 'climate.dg_bad': { device_id: 'dev1' } }, callService: async (...a) => calls.push(a) };
+  const c = document.createElement('thermostat-dialog-card');
+  c.setConfig({ entity: 'climate.dg_bad' });
+  document.body.appendChild(c);
+  c.hass = hass;
+  await new Promise((r) => setTimeout(r, 5));
+  const r = c.shadowRoot;
+  assert.strictEqual(JSON.parse(r.querySelector('.fake-thermo').dataset.cfg).entity, 'climate.dg_bad');
+  assert.deepStrictEqual([...r.querySelectorAll('[data-mode]')].map((b) => b.dataset.mode), ['auto', 'heat', 'off']);
+  assert.ok(r.querySelector('.mb.on').dataset.mode === 'auto');
+  assert.ok(r.querySelector('.prog').hidden);
+  r.querySelector('[data-mode="heat"]').click();
+  assert.deepStrictEqual(calls.pop(), ['climate', 'set_hvac_mode', { entity_id: 'climate.dg_bad', hvac_mode: 'heat' }]);
+  r.querySelector('[data-pen]').click();
+  assert.ok(!r.querySelector('.prog').hidden);
+  const pc = r.querySelector('thermostat-program-card').shadowRoot;
+  assert.strictEqual(pc.querySelectorAll('.chip').length, 0);
+  assert.strictEqual(pc.querySelectorAll('.row').length, 2);
+  pc.querySelector('[data-a="copy"]').click();
+  assert.strictEqual(pc.querySelectorAll('[data-cv]').length, 2); // all thermostats as copy targets
+  r.querySelector('[data-pen]').click();
+  assert.ok(r.querySelector('.prog').hidden);
+  console.log('dialog tests passed');
+})().catch((e) => { console.error(e); process.exit(1); });
