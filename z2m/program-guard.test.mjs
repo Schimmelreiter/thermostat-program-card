@@ -23,6 +23,11 @@ await g.start();
 // the card writes Monday → kept
 handlers.mqtt({topic: "z2m/Heizung Test/set", message: JSON.stringify({schedule_monday: "06:00/20.0 22:00/16.0"})});
 handlers.mqtt({topic: "z2m/Lampe/set", message: JSON.stringify({state: "ON"})});
+// Home Assistant: one key per topic, bare value
+handlers.mqtt({topic: "z2m/Heizung Test/set/schedule_sunday", message: "08:00/21.0 23:00/16.0"});
+assert.equal(g.data["0x1"].days.schedule_sunday, "08:00/21.0 23:00/16.0");
+handlers.mqtt({topic: "z2m/Heizung Test/set/current_heating_setpoint", message: "19"});
+assert.ok(g.data["0x1"].manualAt > 0); g.data["0x1"].manualAt = 0; delete g.data["0x1"].days.schedule_sunday;
 let saved = JSON.parse(fs.readFileSync(path.join(process.env.ZIGBEE2MQTT_DATA, "program-guard.json")));
 assert.deepEqual(Object.keys(saved), ["0x1"]); assert.equal(saved["0x1"].days.schedule_monday, "06:00/20.0 22:00/16.0");
 // valve reports another Monday program → resend (fast timers for the test)

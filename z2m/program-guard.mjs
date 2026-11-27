@@ -123,13 +123,19 @@ export default class ProgramGuard {
 
     // commands through Zigbee2MQTT: program → keep it; setpoint/mode → manual change (no contradiction check)
     onMQTT({topic, message}) {
-        if (!topic.startsWith(`${this.base}/`) || !topic.endsWith("/set")) return;
-        const name = topic.slice(this.base.length + 1, -4);
+        // <base>/<name>/set with JSON, or <base>/<name>/set/<key> with the bare value (as Home Assistant sends it)
+        if (!topic.startsWith(`${this.base}/`)) return;
+        const m = /^(.+)\/set(?:\/([^/]+))?$/.exec(topic.slice(this.base.length + 1));
+        if (!m || m[1].startsWith("bridge/")) return;
+        const name = m[1];
         const ent = this.zigbee.resolveEntity(name);
         if (!ent || !ent.isDevice || !ent.isDevice() || !this.hasProgram(ent)) return;
         if (this.own.delete(`${topic}|${message}`)) return;
         let msg;
-        try { msg = JSON.parse(message); } catch { return; }
+        if (m[2]) msg = {[m[2]]: String(message)};
+        else {
+            try { msg = JSON.parse(message); } catch { return; }
+        }
         if (!msg || typeof msg !== "object") return;
         const e = this.entry(ent);
         let changed = false;
