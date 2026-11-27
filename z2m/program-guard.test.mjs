@@ -1,0 +1,70 @@
+import assert from "node:assert";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import Guard, {parseProgram, expected, normalize} from "./program-guard.mjs";
+process.env.ZIGBEE2MQTT_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "pg-"));
+const prog = {schedule_monday: "06:00/20.0 22:00/16.0", schedule_tuesday: "07:00/21.0 21:00/15.0"};
+// expected(): Tuesday 05:00 → Monday's last step 16 °C; Tuesday 08:00 → 21 °C
+let w = expected(prog, new Date(2026, 10, 24, 5, 0)); assert.equal(w.temp, 16); assert.equal(new Date(w.since).getHours(), 22);
+w = expected(prog, new Date(2026, 10, 24, 8, 0)); assert.equal(w.temp, 21);
+assert.equal(expected({}, new Date()), null);
+assert.equal(parseProgram("06:00/16.0 08:00/16.0 00:00/16.0 NaN:NaN/NaN").length, 2);
+assert.equal(normalize("06:00/12.0 08:00/16.0 18:00/22.0 20:00/20.0 NaN:NaN/NaN NaN:NaN/NaN"), "06:00/12.0 08:00/16.0 18:00/22.0 20:00/20.0 20:00/20.0 20:00/20.0");
+assert.equal(normalize("00:00/16 05:22/17"), "00:00/16.0 05:22/17.0");
+// extension with a fake bus
+const handlers = {}; const emitted = []; const logs = [];
+const bus = {onMQTTMessage: (k, f) => (handlers.mqtt = f), onStateChange: (k, f) => (handlers.state = f), onDeviceAnnounce: (k, f) => (handlers.ann = f), removeListeners: () => {}, emitMQTTMessage: (d) => { emitted.push(d); handlers.mqtt(d); }};
+const dev = {ieeeAddr: "0x1", name: "Heizung Test", definition: {}, isDevice: () => true, exposes: () => [{name: "schedule_monday"}]};
+const other = {ieeeAddr: "0x2", name: "Lampe", definition: {}, isDevice: () => true, exposes: () => [{name: "state"}]};
+const zigbee = {resolveEntity: (n) => ([dev, other].find((d) => d.name === n || d.ieeeAddr === n))};
+const g = new Guard(zigbee, null, null, null, bus, null, null, null, {get: () => ({mqtt: {base_topic: "z2m"}})}, {info: (m) => logs.push(m), warning: (m) => logs.push(m)});
+await g.start();
+// the card writes Monday → kept
+handlers.mqtt({topic: "z2m/Heizung Test/set", message: JSON.stringify({schedule_monday: "06:00/20.0 22:00/16.0"})});
+handlers.mqtt({topic: "z2m/Lampe/set", message: JSON.stringify({state: "ON"})});
+let saved = JSON.parse(fs.readFileSync(path.join(process.env.ZIGBEE2MQTT_DATA, "program-guard.json")));
+assert.deepEqual(Object.keys(saved), ["0x1"]); assert.equal(saved["0x1"].days.schedule_monday, "06:00/20.0 22:00/16.0");
+// valve reports another Monday program → resend (fast timers for the test)
+const st = (update, to = {system_mode: "auto"}) => handlers.state({entity: dev, to, update});
+g.later = function (device, why, delay) { this.lastWhy = why; Object.getPrototypeOf(this).later.call(this, device, why, 1); };
+const sleepOrig = globalThis.setTimeout;
+st({schedule_monday: "06:00/16.0 08:00/16.0 18:00/16.0 20:00/16.0"});
+await new Promise((r) => sleepOrig(r, 2200));
+assert.ok(logs.some((l) => l.includes("reports another program for monday")), logs.join("|"));
+assert.equal(emitted.length, 1); assert.equal(JSON.parse(emitted[0].message).schedule_monday, "06:00/20.0 22:00/16.0");
+// own resend did not count as manual and is kept unchanged
+saved = JSON.parse(fs.readFileSync(path.join(process.env.ZIGBEE2MQTT_DATA, "program-guard.json")));
+assert.equal(saved["0x1"].manualAt, 0);
+// contradicting setpoint: blocked for 6 h after a resend
+g.lastWhy = null;
+g.now = () => new Date(2026, 10, 23, 12, 0); // Monday 12:00 → 20 °C wanted
+st({current_heating_setpoint: 16});
+assert.equal(g.lastWhy, "setpoint 16 °C instead of 20 °C"); assert.equal(g.timers.size, 0); // gap active → no timer
+g.data["0x1"].sentAt = 0;
+st({current_heating_setpoint: 16});
+assert.equal(g.timers.size, 1);
+clearTimeout([...g.timers.values()][0]); g.timers.clear();
+// manual setpoint after the last step → no resend
+handlers.mqtt({topic: "z2m/Heizung Test/set", message: JSON.stringify({current_heating_setpoint: 16})});
+g.lastWhy = null; st({current_heating_setpoint: 16});
+assert.equal(g.lastWhy, null);
+// matching setpoint or mode heat → nothing
+g.data["0x1"].manualAt = 0; g.lastWhy = null;
+st({current_heating_setpoint: 20}); st({current_heating_setpoint: 16}, {system_mode: "heat"});
+assert.equal(g.lastWhy, null);
+// near a step (12:01 Tuesday 07:00 step → at 07:02) → nothing
+handlers.mqtt({topic: "z2m/Heizung Test/set", message: JSON.stringify({schedule_tuesday: "07:00/21.0 21:00/15.0"})}); g.data["0x1"].manualAt = 0;
+g.now = () => new Date(2026, 10, 24, 7, 2); st({current_heating_setpoint: 15});
+assert.equal(g.lastWhy, null);
+// heating state right after a restart for estimated valves
+const pubs = [];
+g.publishEntityState = (d, p) => pubs.push([d.name, p]);
+const sw = {ieeeAddr: "0x3", name: "Saswell", type: "EndDevice", definition: {externalConverterName: "saswell-schedule.mjs"}};
+const sw2 = {ieeeAddr: "0x4", name: "Saswell2", type: "EndDevice", definition: {externalConverterName: "saswell-schedule.mjs"}};
+g.zigbee = {devicesIterator: function* (p) { for (const d of [dev, sw, sw2, {type: "Coordinator"}]) if (p(d)) yield d; }};
+g.state = {get: (d) => ({Saswell: {local_temperature: 18.8, current_heating_setpoint: 18, system_mode: "auto"}, Saswell2: {local_temperature: 15, current_heating_setpoint: 18, running_state: "heat"}})[d.name]};
+g.initialHeating();
+assert.deepEqual(pubs, [["Saswell", {running_state: "idle", heating: "OFF"}]]);
+await g.stop();
+console.log("all guard tests passed");
