@@ -211,7 +211,7 @@ export default class ProgramGuard {
             for (const dev of this.zigbee.devicesIterator((d) => d.type !== "Coordinator")) {
                 if (!this.driven(dev)) continue;
                 const e = this.data[dev.ieeeAddr];
-                if (!e || !Object.keys(e.days).length) continue;
+                if (!e || !Object.keys(e.days).length || e.drive === false) continue; // "drive": false in program-guard.json: leave it alone
                 const want = expected(e.days, now);
                 if (!want || (e.stepAt || 0) >= want.since) continue;
                 const st = (this.state && this.state.get(dev)) || {};
