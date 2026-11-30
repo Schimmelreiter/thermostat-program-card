@@ -6,8 +6,8 @@ setLogger({debug: () => {}, info: (m, n) => console.log("INFO", n, m), warning: 
 // parse / format
 assert.equal(formatSchedule(parseSchedule("6:00/20 08:00/16.5  18:00/20,0 22:00/16")), "06:00/20.0 08:00/16.5 18:00/20.0 22:00/16.0");
 for (const bad of ["", "06:00/20 05:00/16", "25:00/20", "06:00/31", "06:00/20.3", "a b c d e", "06:00/20 07:00/20 08:00/20 09:00/20 10:00/20"]) assert.throws(() => parseSchedule(bad), bad);
-// payload: Monday = bit 1
-assert.deepEqual([...schedulePayload(1, parseSchedule("06:00/20 22:00/16"))], [2, 4, 1, 104, 0, 200, 5, 40, 0, 160, 5, 40, 0, 160, 5, 40, 0, 160]);
+// payload: Monday = bit 0, Sunday = bit 6
+assert.deepEqual([...schedulePayload(0, parseSchedule("06:00/20 22:00/16"))], [1, 4, 1, 104, 0, 200, 5, 40, 0, 160, 5, 40, 0, 160, 5, 40, 0, 160]);
 assert.equal(formatSchedule(scheduleFromReport([4, 1, 104, 0, 200, 5, 40, 0, 160, 5, 40, 0, 160, 5, 40, 0, 160])), "06:00/20.0 22:00/16.0");
 assert.equal(estimate("idle", 16.5, 17, "heat"), "heat");
 assert.equal(estimate("heat", 16.9, 17, "auto"), "heat");
@@ -33,12 +33,15 @@ assert.equal(out.local_temperature, 16); assert.equal(out.running_state, "heat")
 meta.state = {...meta.state, ...out, local_temperature: 16};
 out = fz.convert(found, mk([[102, 2, [0, 0, 0, 172]]]), null, {}, meta);
 assert.equal(out.running_state, "idle");
-out = fz.convert(found, mk([[103, 2, [0, 0, 0, 200]], [124, 0, [4, 1, 104, 0, 200, 5, 40, 0, 160, 5, 40, 0, 160, 5, 40, 0, 160]]]), null, {}, meta);
+out = fz.convert(found, mk([[103, 2, [0, 0, 0, 200]], [123, 0, [4, 1, 104, 0, 200, 5, 40, 0, 160, 5, 40, 0, 160, 5, 40, 0, 160]]]), null, {}, meta);
 assert.equal(out.current_heating_setpoint, 20); assert.equal(out.schedule_monday, "06:00/20.0 22:00/16.0");
 out = fz.convert(found, mk([[104, 2, [0, 0, 0, 0]]]), null, {}, meta);
 assert.equal(out.position, 0); assert.equal(out.running_state, "idle");
 out = fz.convert(found, mk([[102, 2, [0, 0, 0, 100]]]), null, {}, meta); // real state known now: no estimate
 assert.equal(out.running_state, undefined);
+// day order: DP 123 = Monday, DP 129 = Sunday
+out = fz.convert(found, mk([[129, 0, [4, 1, 104, 0, 200, 5, 40, 0, 160, 5, 40, 0, 160, 5, 40, 0, 160]]]), null, {}, meta);
+assert.equal(out.schedule_sunday, "06:00/20.0 22:00/16.0"); assert.equal(out.schedule_monday, undefined);
 // toZigbee: sends DP 109 and keeps the text
 const tz = found.toZigbee.find((c) => c.key.includes("schedule_friday"));
 const sent = [];
@@ -46,7 +49,7 @@ class Endpoint { constructor() { this.ID = 1; this.deviceIeeeAddress = "0x1"; } 
 const ep = new Endpoint();
 const res = await tz.convertSet(ep, "schedule_friday", "06:00/21 22:00/15", {options: {}, message: {}, device: dev, mapped: found, state: {}});
 assert.deepEqual(res, {state: {schedule_friday: "06:00/21.0 22:00/15.0"}});
-assert.equal(sent.length, 1); assert.equal(sent[0].dpValues[0].dp, 109); assert.equal(sent[0].dpValues[0].data[0], 1 << 5);
+assert.equal(sent.length, 1); assert.equal(sent[0].dpValues[0].dp, 109); assert.equal(sent[0].dpValues[0].data[0], 1 << 4); // Friday = bit 4 (Monday first)
 await assert.rejects(() => tz.convertSet(ep, "schedule_friday", "bad", {options: {}, device: dev, mapped: found, state: {}}));
 const q = [];
 await tz.convertGet({command: async (...a) => q.push(a)}, "schedule_monday", {});

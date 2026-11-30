@@ -13,8 +13,10 @@ import saswell from "zigbee-herdsman-converters/devices/saswell";
 
 const ea = exposes.access;
 const NS = "saswell-x";
-const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]; // DP 123 … 129, bit 0 … 6
-const DP = {heating: 3, localTemp: 102, setpoint: 103, valve: 104, scheduleSet: 109, scheduleSunday: 123};
+// Monday first: DP 123 = Monday … DP 129 = Sunday, day bit 0 = Monday … bit 6 = Sunday (as the valve runs them;
+// the built-in zhc converter counts the same way). Sunday first put every program one day late (seen 30.11.2026).
+const DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+const DP = {heating: 3, localTemp: 102, setpoint: 103, valve: 104, scheduleSet: 109, scheduleFirstDay: 123};
 const KNOWN = new Set([3, 8, 10, 27, 40, 101, 102, 103, 105, 106, 108, 109]); // 107 (program mode) and 111 (clock) are logged
 const HYST = 0.3;
 
@@ -100,9 +102,9 @@ const fzAll = {
                 setpoint = Number.parseFloat((v / 10).toFixed(1));
                 out.current_heating_setpoint = setpoint;
                 touched = true;
-            } else if (dpv.dp >= DP.scheduleSunday && dpv.dp < DP.scheduleSunday + 7) {
+            } else if (dpv.dp >= DP.scheduleFirstDay && dpv.dp < DP.scheduleFirstDay + 7) {
                 const list = scheduleFromReport(v);
-                if (list.length) out[`schedule_${DAYS[dpv.dp - DP.scheduleSunday]}`] = formatSchedule(list);
+                if (list.length) out[`schedule_${DAYS[dpv.dp - DP.scheduleFirstDay]}`] = formatSchedule(list);
             }
             const key = `${id}|${dpv.dp}`;
             if (!KNOWN.has(dpv.dp) && !logged.has(key)) {
